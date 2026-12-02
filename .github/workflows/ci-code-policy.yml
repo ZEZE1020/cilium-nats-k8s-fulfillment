@@ -1,0 +1,157 @@
+name: CI Code & Policy
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CONFTEST_VERSION: "0.56.0"
+  KUBECONFORM_VERSION: "0.6.7"
+  KUSTOMIZE_VERSION: "5.7.1"
+  PAKETO_BUILDER: "paketobuildpacks/builder-jammy-base"
+
+jobs:
+  discover:
+    name: Discover Go services
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.find.outputs.services }}
+      has_services: ${{ steps.find.outputs.has_services }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find Go modules in services/
+        id: find
+        run: |
+          shopt -s nullglob
+          mods=()
+          for gomod in services/*/go.mod; do
+            svc="$(basename "$(dirname "$gomod")")"
+            mods+=("\"${svc}\"")
+          done
+          if [ "${#mods[@]}" -eq 0 ]; then
+            echo "services=[]" >> "$GITHUB_OUTPUT"
+            echo "has_services=false" >> "$GITHUB_OUTPUT"
+          else
+            joined="$(IFS=,; echo "${mods[*]}")"
+            echo "services=[${joined}]" >> "$GITHUB_OUTPUT"
+            echo "has_services=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  go-test-lint:
+    name: Go Test & Lint (${{ matrix.service }})
+    needs: discover
+    if: needs.discover.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJson(needs.discover.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/${{ matrix.service }}/go.mod
+          cache-dependency-path: services/${{ matrix.service }}/go.sum
+
+      - name: Check gofmt
+        working-directory: services/${{ matrix.service }}
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet and unit tests
+        working-directory: services/${{ matrix.service }}
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          working-directory: services/${{ matrix.service }}
+
+  manifest-policy:
+    name: Manifest Schema & OPA Policy Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kustomize, kubeconform, and conftest
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          curl -sSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" kustomize
+
+          curl -sSL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" kubeconform
+
+          curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" conftest
+
+      - name: Run policy checks
+        run: |
+          if [ -f k8s/overlays/kind/kustomization.yaml ] || [ -f k8s/overlays/kind/kustomization.yml ]; then
+            REQUIRE_MANIFESTS=true ./scripts/policy-check.sh k8s/overlays/kind
+          else
+            ./scripts/policy-check.sh k8s/overlays/kind
+          fi
+
+  cnb-build-scan:
+    name: CNB Build, SBOM & Trivy Scan (${{ matrix.service }})
+    needs: [discover, go-test-lint, manifest-policy]
+    if: ${{ !cancelled() && needs.discover.outputs.has_services == 'true' && needs.go-test-lint.result == 'success' && needs.manifest-policy.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJson(needs.discover.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Pack CLI
+        uses: buildpacks/github-actions/setup-pack@v5
+
+      - name: Build image with Paketo CNB
+        id: build
+        run: |
+          IMAGE_TAG="prod-k8s/${{ matrix.service }}:${GITHUB_SHA}"
+          echo "image=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          pack build "${IMAGE_TAG}" \
+            --builder "${PAKETO_BUILDER}" \
+            --path "services/${{ matrix.service }}"
+
+      - name: Download CNB SBOM
+        run: |
+          mkdir -p sbom/${{ matrix.service }}
+          pack sbom download "${{ steps.build.outputs.image }}" --output-dir "sbom/${{ matrix.service }}"
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.service }}
+          path: sbom/${{ matrix.service }}
+          if-no-files-found: error
+
+      - name: Scan image with Trivy (HIGH, CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.build.outputs.image }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
