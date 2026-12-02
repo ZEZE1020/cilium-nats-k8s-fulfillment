@@ -1,0 +1,19 @@
+[_]
+schema-version = "0.2"
+
+[project]
+id = "prod-k8s/frontend"
+name = "frontend"
+version = "0.1.0"
+
+[[build.env]]
+name = "BP_GO_TARGETS"
+value = "."
+
+[[build.env]]
+name = "CGO_ENABLED"
+value = "0"
+
+[[build.env]]
+name = "BP_LIVE_RELOAD_ENABLED"
+value = "false"

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>prod-k8s-eda | Cilium + NATS JetStream Fulfillment</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; background: #f8fafc; }
+    body { margin: 0; padding: 24px; max-width: 1120px; margin-inline: auto; }
+    header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 24px; border-bottom: 1px solid #cbd5e1; padding-bottom: 12px; }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .badge { font-size: 0.75rem; background: #e0f2fe; color: #0369a1; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.03); }
+    h2 { margin-top: 0; font-size: 1.1rem; }
+    label { display: block; font-size: 0.85rem; font-weight: 600; margin-top: 10px; }
+    input, select, button { width: 100%; box-sizing: border-box; padding: 8px 10px; margin-top: 4px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.9rem; }
+    button { background: #0f172a; color: #fff; border: none; cursor: pointer; font-weight: 600; margin-top: 12px; }
+    button.secondary { background: #475569; }
+    button:hover { opacity: 0.92; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #f1f5f9; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>prod-k8s-eda Fulfillment</h1>
+    <span class="badge">kind + Cilium + NATS JetStream</span>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Catalog (/api/products)</h2>
+      <div id="catalog">Loading...</div>
+      <button class="secondary" type="button" onclick="loadAll()">Refresh All</button>
+    </section>
+
+    <section class="card">
+      <h2>Create Order (/api/orders)</h2>
+      <form id="orderForm" onsubmit="submitOrder(event)">
+        <label for="email">Customer Email</label>
+        <input id="email" type="email" value="customer@example.com" required />
+
+        <label for="sku">Product SKU</label>
+        <select id="sku"></select>
+
+        <label for="qty">Quantity</label>
+        <input id="qty" type="number" min="1" value="1" required />
+
+        <label for="eventId">Event ID (optional, reuse to test idempotency)</label>
+        <input id="eventId" type="text" placeholder="auto-generated UUID if blank" />
+
+        <button type="submit">Place Order</button>
+      </form>
+      <pre id="orderResult">Submit an order to emit orders.created</pre>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top: 16px;">
+    <section class="card">
+      <h2>Recent Orders</h2>
+      <div id="orders">Loading...</div>
+    </section>
+
+    <section class="card">
+      <h2>Notifications (JetStream Consumer)</h2>
+      <div id="notifications">Loading...</div>
+    </section>
+  </div>
+
+  <script>
+    let catalogProducts = [];
+
+    async function fetchJSON(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return data;
+    }
+
+    async function loadCatalog() {
+      const el = document.getElementById("catalog");
+      const sel = document.getElementById("sku");
+      try {
+        const data = await fetchJSON("/api/products");
+        catalogProducts = data.products || [];
+        if (!catalogProducts.length) {
+          el.textContent = "No products seeded yet.";
+          return;
+        }
+        el.innerHTML = `<table><thead><tr><th>SKU</th><th>Name</th><th>Price</th><th>Stock</th></tr></thead><tbody>` +
+          catalogProducts.map(p => `<tr><td>${p.sku}</td><td>${p.name}</td><td>$${(p.priceCents/100).toFixed(2)}</td><td>${p.stock}</td></tr>`).join("") +
+          `</tbody></table>`;
+        sel.innerHTML = catalogProducts.map(p => `<option value="${p.sku}">${p.sku} - ${p.name} ($${(p.priceCents/100).toFixed(2)})</option>`).join("");
+      } catch (err) {
+        el.textContent = "Error: " + err.message;
+      }
+    }
+
+    async function loadOrders() {
+      const el = document.getElementById("orders");
+      try {
+        const data = await fetchJSON("/api/orders");
+        const orders = data.orders || [];
+        if (!orders.length) { el.textContent = "No orders yet."; return; }
+        el.innerHTML = `<table><thead><tr><th>Order</th><th>Email</th><th>Total</th><th>Status</th></tr></thead><tbody>` +
+          orders.slice(0, 10).map(o => `<tr><td><code>${o.id.slice(0,8)}</code></td><td>${o.customerEmail}</td><td>$${(o.totalCents/100).toFixed(2)}</td><td>${o.status}</td></tr>`).join("") +
+          `</tbody></table>`;
+      } catch (err) {
+        el.textContent = "Error: " + err.message;
+      }
+    }
+
+    async function loadNotifications() {
+      const el = document.getElementById("notifications");
+      try {
+        const data = await fetchJSON("/api/notifications");
+        const items = data.notifications || [];
+        if (!items.length) { el.textContent = "No notifications yet."; return; }
+        el.innerHTML = `<table><thead><tr><th>Event ID</th><th>Order</th><th>Message</th></tr></thead><tbody>` +
+          items.slice(0, 10).map(n => `<tr><td><code>${n.eventId.slice(0,8)}</code></td><td><code>${n.orderId.slice(0,8)}</code></td><td>${n.message}</td></tr>`).join("") +
+          `</tbody></table>`;
+      } catch (err) {
+        el.textContent = "Error: " + err.message;
+      }
+    }
+
+    async function submitOrder(e) {
+      e.preventDefault();
+      const out = document.getElementById("orderResult");
+      const sku = document.getElementById("sku").value;
+      const qty = parseInt(document.getElementById("qty").value, 10);
+      const email = document.getElementById("email").value;
+      const eventId = document.getElementById("eventId").value.trim();
+      const prod = catalogProducts.find(p => p.sku === sku);
+      const payload = {
+        customerEmail: email,
+        items: [{ sku, qty, unitPriceCents: prod ? prod.priceCents : 0 }]
+      };
+      if (eventId) payload.eventId = eventId;
+      try {
+        const res = await fetchJSON("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        out.textContent = JSON.stringify(res, null, 2);
+        if (!eventId && res.eventId) {
+          document.getElementById("eventId").value = res.eventId;
+        }
+        setTimeout(loadAll, 300);
+      } catch (err) {
+        out.textContent = "Error: " + err.message;
+      }
+    }
+
+    function loadAll() {
+      loadCatalog();
+      loadOrders();
+      loadNotifications();
+    }
+    loadAll();
+  </script>
+</body>
+</html>
