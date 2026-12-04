@@ -23,7 +23,7 @@ jobs:
       services: ${{ steps.find.outputs.services }}
       has_services: ${{ steps.find.outputs.has_services }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Find Go modules in services/
         id: find
@@ -53,9 +53,9 @@ jobs:
       matrix:
         service: ${{ fromJson(needs.discover.outputs.services) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: services/${{ matrix.service }}/go.mod
           cache-dependency-path: services/${{ matrix.service }}/go.sum
@@ -86,7 +86,7 @@ jobs:
     name: Manifest Schema & OPA Policy Checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install kustomize, kubeconform, and conftest
         run: |
@@ -121,7 +121,7 @@ jobs:
       matrix:
         service: ${{ fromJson(needs.discover.outputs.services) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup Pack CLI
         uses: buildpacks/github-actions/setup-pack@v5.9.1
@@ -148,7 +148,7 @@ jobs:
           if-no-files-found: error
 
       - name: Scan image with Trivy (HIGH, CRITICAL)
-        uses: aquasecurity/trivy-action@0.24.0
+        uses: aquasecurity/trivy-action@0.32.0
         with:
           image-ref: ${{ steps.build.outputs.image }}
           format: table
