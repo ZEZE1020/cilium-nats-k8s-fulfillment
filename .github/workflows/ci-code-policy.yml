@@ -148,7 +148,7 @@ jobs:
           if-no-files-found: error
 
       - name: Scan image with Trivy (HIGH, CRITICAL)
-        uses: aquasecurity/trivy-action@0.32.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.build.outputs.image }}
           format: table
