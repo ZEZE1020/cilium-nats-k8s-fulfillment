@@ -14,6 +14,7 @@ env:
   KUBECONFORM_VERSION: "0.6.7"
   KUSTOMIZE_VERSION: "5.7.1"
   PAKETO_BUILDER: "paketobuildpacks/builder-jammy-base"
+  DOCKER_API_VERSION: "1.44"
 
 jobs:
   discover:
